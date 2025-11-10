@@ -1,0 +1,148 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Site Map (K-Pass)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    html, body { margin:0; padding:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif; }
+    .wrap { padding:12px; }
+    .ok { background:#e6fff2; border:1px solid #b5ebc7; color:#145a32; padding:8px 10px; border-radius:8px; margin:0 0 8px; }
+    .warn { background:#ffecec; border:1px solid #f5c2c7; color:#842029; padding:8px 10px; border-radius:8px; margin:0 0 8px; }
+    .muted { color:#6b7280; font-size:12px; }
+    #map { width:100%; height:340px; border-radius:12px; margin-top:8px; }
+    .links a{ text-decoration:none; }
+    .dbg { font-size:12px; white-space:pre-wrap; background:#f5f5f5; border:1px solid #e5e7eb; padding:8px; border-radius:8px; margin-top:8px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div id="banner" class="ok">✅ File served: <strong>index.html</strong> loaded</div>
+  <div id="status" class="muted">Loading Zoho SDK…</div>
+  <div id="map"></div>
+  <div class="links" id="links"></div>
+  <div class="dbg" id="dbg" hidden></div>
+</div>
+
+<script>
+const dbg = (obj, title="Debug")=>{
+  const el = document.getElementById("dbg");
+  el.hidden = false;
+  el.textContent = (title ? (title + ":\n") : "") + (typeof obj==="string" ? obj : JSON.stringify(obj,null,2));
+};
+
+const q = new URLSearchParams(location.search);
+const previewLat = q.get("lat"), previewLon = q.get("lon"), previewTitle = q.get("title");
+
+function renderMap(lat, lon, title) {
+  const status = document.getElementById("status");
+  status.textContent = `Rendering map @ ${lat}, ${lon}`;
+  const map = L.map("map", { zoomControl:true }).setView([lat, lon], 16);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution: "&copy; OpenStreetMap contributors"
+  }).addTo(map);
+  L.marker([lat, lon]).addTo(map).bindPopup(title || "Site").openPopup();
+
+  const g = `https://www.google.com/maps?q=${encodeURIComponent(lat)},${encodeURIComponent(lon)}`;
+  const a = `https://maps.apple.com/?q=${encodeURIComponent(lat)},${encodeURIComponent(lon)}`;
+  const w = `https://waze.com/ul?ll=${encodeURIComponent(lat)},${encodeURIComponent(lon)}&navigate=yes`;
+  document.getElementById("links").innerHTML =
+    `Open in: <a href="${g}" target="_blank">Google Maps</a> · ` +
+    `<a href="${a}" target="_blank">Apple Maps</a> · ` +
+    `<a href="${w}" target="_blank">Waze</a>`;
+}
+
+if (previewLat && previewLon) {
+  document.getElementById("status").textContent = "Preview mode (no Zoho).";
+  const plat = parseFloat(previewLat), plon = parseFloat(previewLon);
+  if (!Number.isNaN(plat) && !Number.isNaN(plon)) {
+    renderMap(plat, plon, previewTitle || "Preview Site");
+  } else {
+    document.getElementById("status").textContent = "Preview params are not valid numbers.";
+  }
+} else {
+  const loadZohoSDK = () => new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://crm.zohopublic.com/crm/javascript/zcga.js";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("Zoho SDK failed to load"));
+    document.head.appendChild(s);
+  });
+
+  (async function initZoho(){
+    try {
+      await loadZohoSDK();
+      document.getElementById("status").textContent = "Zoho SDK loaded. Initializing…";
+
+      ZOHO.embeddedApp.on("PageLoad", async function(ctx){
+        dbg(ctx, "Context");
+        if (!ctx || !ctx.Entity || !ctx.EntityId) {
+          document.getElementById("status").textContent = "Missing Entity/EntityId from context.";
+          document.getElementById("banner").className = "warn";
+          document.getElementById("banner").textContent = "⚠️ No record context.";
+          return;
+        }
+
+        const module = ctx.Entity;
+        const id = ctx.EntityId;
+        document.getElementById("status").textContent = `Fetching record ${module} / ${id}…`;
+
+        try {
+          const rr = await ZOHO.CRM.API.getRecord({ Entity: module, RecordID: id });
+          dbg(rr, "getRecord response");
+          const rec = rr?.data?.[0] || null;
+          if (!rec) {
+            document.getElementById("status").textContent = "No record data.";
+            document.getElementById("banner").className = "warn";
+            document.getElementById("banner").textContent = "⚠️ Record not found.";
+            return;
+          }
+
+          const latRaw = rec.GPS_Latitude;
+          const lonRaw = rec.GPS_Longitude;
+          const title = rec.Site_Name || rec.Name || "Site";
+
+          if (latRaw == null || lonRaw == null || latRaw === "" || lonRaw === "") {
+            document.getElementById("status").textContent = "GPS fields are empty.";
+            document.getElementById("banner").className = "warn";
+            document.getElementById("banner").textContent = "⚠️ GPS_Latitude / GPS_Longitude not set.";
+            return;
+          }
+
+          const lat = parseFloat(String(latRaw).replace(",", ".").trim());
+          const lon = parseFloat(String(lonRaw).replace(",", ".").trim());
+
+          if (Number.isNaN(lat) || Number.isNaN(lon)) {
+            document.getElementById("status").textContent = "GPS fields are not numeric.";
+            document.getElementById("banner").className = "warn";
+            document.getElementById("banner").textContent = "⚠️ Invalid GPS values.";
+            dbg({latRaw, lonRaw}, "Raw GPS values");
+            return;
+          }
+
+          renderMap(lat, lon, title);
+          document.getElementById("status").textContent = "Map ready.";
+        } catch (e) {
+          console.error(e);
+          document.getElementById("status").textContent = "Error calling ZOHO.CRM.API.getRecord.";
+          document.getElementById("banner").className = "warn";
+          document.getElementById("banner").textContent = "⚠️ Error getting record.";
+          dbg(String(e));
+        }
+      });
+
+      ZOHO.embeddedApp.init();
+    } catch (e) {
+      console.error(e);
+      document.getElementById("status").textContent = "Zoho SDK failed to load.";
+      document.getElementById("banner").className = "warn";
+      document.getElementById("banner").textContent = "⚠️ Could not load Zoho SDK.";
+      dbg(String(e));
+    }
+  })();
+}
+</script>
+</body>
+</html>
